@@ -700,6 +700,26 @@ void test_writeToDBFile()
 }
 
 
+void test_writeToDBFile_fullfs()
+{
+    /* /dev/full accepts open but fails every write with ENOSPC */
+    char small[64];
+    memset(small, 'a', sizeof(small));
+
+    /* small write stays in the stdio buffer, so the failure is reported by fclose */
+    int m = writeToDBFile("/dev/full", small, sizeof(small));
+    CU_ASSERT_EQUAL(0, m);
+
+    /* write larger than the stdio buffer fails immediately in fwrite */
+    size_t bigSize = 1024 * 1024;
+    char *big = (char *) malloc(bigSize);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(big);
+    memset(big, 'b', bigSize);
+    int n = writeToDBFile("/dev/full", big, bigSize);
+    CU_ASSERT_EQUAL(0, n);
+    free(big);
+}
+
 void test_webcfgdb_destroy() //doubt
 {
     int m = get_successDocCount();
@@ -912,6 +932,7 @@ void add_suites( CU_pSuite *suite )
     CU_add_test( *suite, "test webcfgdbparam_strerror", test_webcfgdbparam_strerror);
     CU_add_test( *suite, "test updateFailureTimeStamp", test_updateFailureTimeStamp); 
     CU_add_test( *suite, "test writeToDBFile", test_writeToDBFile);
+    CU_add_test( *suite, "test writeToDBFile full filesystem", test_writeToDBFile_fullfs);
     CU_add_test( *suite, "test webcfgdb_destroy", test_webcfgdb_destroy);
     CU_add_test( *suite, "test webcfgdbblob_destroy", test_webcfgdbblob_destroy);
     CU_add_test( *suite, "test webcfgdbblob_strerror", test_webcfgdbblob_strerror);
