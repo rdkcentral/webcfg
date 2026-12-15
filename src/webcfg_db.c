@@ -231,7 +231,7 @@ int writeToDBFile(char *db_file_path, char *data, size_t size)
 	{
 		int ret = 1;
 		/* fwrite may succeed into the stdio buffer; a full filesystem is only reported by fclose */
-		if(size > 0 && fwrite(data, size, 1, fp) != 1)
+		if(fwrite(data, size, 1, fp) != 1)
 		{
 			WebcfgError("Failed to write data to file %s, errno %d: %s\n", db_file_path, errno, strerror(errno));
 			ret = 0;
