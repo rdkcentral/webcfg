@@ -143,6 +143,7 @@ WEBCFG_STATUS initDB(char * db_file_path )
      if(NULL == dm)
      {
 	 WebcfgError("Msgpack decode failed\n");
+	 WEBCFG_FREE(data);
          return WEBCFG_FAILURE;
      }
      else
@@ -165,7 +166,10 @@ WEBCFG_STATUS addNewDocEntry(size_t count)
      webcfgdbPackSize = webcfgdb_pack(webcfgdb_data, &data, count);
      WebcfgDebug("size of webcfgdbPackSize %zu\n", webcfgdbPackSize);
      WebcfgDebug("writeToDBFile %s\n", WEBCFG_DB_FILE);
-     writeToDBFile(WEBCFG_DB_FILE,(char *)data,webcfgdbPackSize);
+     if(!writeToDBFile(WEBCFG_DB_FILE,(char *)data,webcfgdbPackSize))
+     {
+	WebcfgError("Failed to write webconfig DB file %s\n", WEBCFG_DB_FILE);
+     }
      if(data)
      {
 	WEBCFG_FREE(data);
@@ -225,9 +229,19 @@ int writeToDBFile(char *db_file_path, char *data, size_t size)
 	}
 	if(data !=NULL)
 	{
-		fwrite(data, size, 1, fp);
-		fclose(fp);
-		return 1;
+		int ret = 1;
+		/* fwrite may succeed into the stdio buffer; a full filesystem is only reported by fclose */
+		if(size > 0 && fwrite(data, size, 1, fp) != 1)
+		{
+			WebcfgError("Failed to write data to file %s, errno %d: %s\n", db_file_path, errno, strerror(errno));
+			ret = 0;
+		}
+		if(fclose(fp) != 0)
+		{
+			WebcfgError("Failed to close/flush file %s, errno %d: %s\n", db_file_path, errno, strerror(errno));
+			ret = 0;
+		}
+		return ret;
 	}
 	else
 	{
