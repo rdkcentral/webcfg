@@ -30,3 +30,7 @@ cmake .. -DWEBCONFIG_BIN_SUPPORT:BOOL=true
 make
 make test
 ```
+
+# Mutual TLS to the config server
+
+When built with `-DRDK_CERT_SELECTOR=ON`, the config server request presents a client certificate selected by the RDK cert selector ([rdk-cert-config](https://github.com/rdkcentral/rdk-cert-config)) for the `MTLS` usage group. The certificates, their order and the OpenSSL engine come from the platform cert selector configuration. On a certificate error the request is retried with the next available certificate. Related logs are prefixed with `mTLS`.

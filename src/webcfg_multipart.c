@@ -42,9 +42,27 @@
 #include "webcfg_rbus.h"
 #endif
 
+#if defined(LIBRDKCERTSELECTOR) && !defined(FEATURE_SUPPORT_MQTTCM)
+// rdkcertselector.h defines its own PATH_MAX, keep the system value for the rest of this file
+#pragma push_macro("PATH_MAX")
+#undef PATH_MAX
+#include "rdkcertselector.h"
+#undef PATH_MAX
+#pragma pop_macro("PATH_MAX")
+#endif
+
 /*----------------------------------------------------------------------------*/
 /*                                   Macros                                   */
 /*----------------------------------------------------------------------------*/
+#if defined(LIBRDKCERTSELECTOR) && !defined(FEATURE_SUPPORT_MQTTCM)
+/* Cert selector usage group, the certs and their order come from the platform cert selector config */
+#ifndef WEBCFG_CERT_GROUP
+#define WEBCFG_CERT_GROUP              "MTLS"
+#endif
+#define WEBCFG_CERT_TYPE               "P12"
+#define WEBCFG_CERT_FILE_SCHEME        "file://"
+#define MTLS_LOG_LINE_LEN              256
+#endif
 #define MAX_HEADER_LEN			4096
 #define ETAG_HEADER 		       "Etag:"
 #define CONTENT_LENGTH_HEADER 	       "Content-Length:"
@@ -182,6 +200,101 @@ void loadInitURLFromFile(char **url);
 WEBCFG_STATUS checkAkerDoc();
 #endif
 
+#if defined(LIBRDKCERTSELECTOR) && !defined(FEATURE_SUPPORT_MQTTCM)
+static rdkcertselector_h g_certSel = NULL;
+
+/*
+* @brief curl debug callback. Only informational text (TLS handshake progress) is logged,
+* headers and body are skipped so the auth token is never printed.
+*/
+static int webcfg_mtls_debug_cb(CURL *handle, curl_infotype type, char *data, size_t size, void *userp)
+{
+	char line[MTLS_LOG_LINE_LEN];
+	size_t n;
+
+	(void) handle;
+	(void) userp;
+	if(type == CURLINFO_TEXT && data != NULL)
+	{
+		n = (size < sizeof(line) - 1) ? size : sizeof(line) - 1;
+		memcpy(line, data, n);
+		line[n] = '\0';
+		while(n > 0 && (line[n-1] == '\n' || line[n-1] == '\r'))
+		{
+			line[--n] = '\0';
+		}
+		WebcfgInfo("mTLS curl: %s\n", line);
+	}
+	return 0;
+}
+
+/*
+* @brief Set the client cert (mutual TLS) returned by the cert selector on the curl handle.
+* @return 0 when a client cert is set, -1 when no cert is available.
+*/
+static int webcfg_set_mtls_cert(CURL *curl)
+{
+	CURLcode res;
+	char *certUri = NULL;
+	char *certPass = NULL;
+	char *certFile = NULL;
+	char *engine = NULL;
+	rdkcertselectorStatus_t certStat;
+
+	if(g_certSel == NULL)
+	{
+		WebcfgInfo("mTLS: Initializing cert selector for group %s\n", WEBCFG_CERT_GROUP);
+		g_certSel = rdkcertselector_new(DEFAULT_CONFIG, DEFAULT_HROT, WEBCFG_CERT_GROUP);
+		if(g_certSel == NULL)
+		{
+			WebcfgError("mTLS: cert selector initialization failed\n");
+			return -1;
+		}
+		WebcfgInfo("mTLS: cert selector initialization successful\n");
+	}
+
+	certStat = rdkcertselector_getCert(g_certSel, &certUri, &certPass);
+	if(certStat != certselectorOk || certUri == NULL || certPass == NULL)
+	{
+		WebcfgError("mTLS: failed to get client cert from cert selector, status %d\n", certStat);
+		rdkcertselector_free(&g_certSel);
+		return -1;
+	}
+
+	certFile = certUri;
+	if(strncmp(certFile, WEBCFG_CERT_FILE_SCHEME, sizeof(WEBCFG_CERT_FILE_SCHEME) - 1) == 0)
+	{
+		certFile += (sizeof(WEBCFG_CERT_FILE_SCHEME) - 1);
+	}
+
+	engine = rdkcertselector_getEngine(g_certSel);
+	if(engine != NULL && engine[0] != '\0')
+	{
+		res = curl_easy_setopt(curl, CURLOPT_SSLENGINE, engine);
+		WebcfgInfo("mTLS: CURLOPT_SSLENGINE %s result %d\n", engine, res);
+		res = curl_easy_setopt(curl, CURLOPT_SSLENGINE_DEFAULT, 1L);
+	}
+	else
+	{
+		res = curl_easy_setopt(curl, CURLOPT_SSLENGINE_DEFAULT, 1L);
+		WebcfgInfo("mTLS: no hrot engine, CURLOPT_SSLENGINE_DEFAULT result %d\n", res);
+	}
+	WebcfgInfo("mTLS: using cert %s, cert type %s\n", certFile, WEBCFG_CERT_TYPE);
+
+	res = curl_easy_setopt(curl, CURLOPT_SSLCERTTYPE, WEBCFG_CERT_TYPE);
+	WebcfgInfo("mTLS: CURLOPT_SSLCERTTYPE %s result %d\n", WEBCFG_CERT_TYPE, res);
+	// libcurl keeps its own copy, the cert selector wipes certPass on setCurlStatus/free
+	res = curl_easy_setopt(curl, CURLOPT_KEYPASSWD, certPass);
+	WebcfgInfo("mTLS: CURLOPT_KEYPASSWD result %d\n", res);
+	res = curl_easy_setopt(curl, CURLOPT_SSLCERT, certFile);
+	WebcfgInfo("mTLS: CURLOPT_SSLCERT result %d\n", res);
+
+	res = curl_easy_setopt(curl, CURLOPT_DEBUGFUNCTION, webcfg_mtls_debug_cb);
+	res = curl_easy_setopt(curl, CURLOPT_VERBOSE, 1L);
+	return 0;
+}
+#endif
+
 /*----------------------------------------------------------------------------*/
 /*                             External Functions                             */
 /*----------------------------------------------------------------------------*/
@@ -219,6 +332,10 @@ WEBCFG_STATUS webcfg_http_request(char **configData, int r_count, int status, lo
 	data.size = 0;
 	void * dataVal = NULL;
 	char docname_upper[64]={'\0'};
+	char curl_errbuf[CURL_ERROR_SIZE] = {'\0'};
+#if defined(LIBRDKCERTSELECTOR)
+	int certAttempt = 0;
+#endif
 
 	curl = curl_easy_init();
 	if(curl)
@@ -394,10 +511,35 @@ WEBCFG_STATUS webcfg_http_request(char **configData, int r_count, int status, lo
   		res = curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
 		// To use TLS version 1.2 or later
   		res = curl_easy_setopt(curl, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
+		// To get a detailed error text when curl_easy_perform fails
+		res = curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, curl_errbuf);
 		// To follow HTTP 3xx redirections
   		res = curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+#if defined(LIBRDKCERTSELECTOR)
+		// Present the device client cert (mutual TLS), retry with the next cert on cert errors
+		do
+		{
+			if(certAttempt > 0)
+			{
+				// discard the response of the previous attempt
+				data.size = 0;
+				data.data[0] = '\0';
+				curl_errbuf[0] = '\0';
+			}
+			if(webcfg_set_mtls_cert(curl) != 0)
+			{
+				WebcfgError("mTLS: no client cert available, continuing without client cert\n");
+				res = curl_easy_perform(curl);
+				break;
+			}
+			certAttempt++;
+			res = curl_easy_perform(curl);
+			WebcfgInfo("mTLS: cert attempt %d, curl response %d\n", certAttempt, res);
+		} while(certAttempt < LIST_MAX && rdkcertselector_setCurlStatus(g_certSel, res, webConfigURL) == TRY_ANOTHER);
+#else
 		// Perform the request, res will get the return code
 		res = curl_easy_perform(curl);
+#endif
 		curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
 		WebcfgInfo("webConfig curl response %d http_code %ld\n", res, response_code);
 		*code = response_code;
@@ -411,6 +553,11 @@ WEBCFG_STATUS webcfg_http_request(char **configData, int r_count, int status, lo
 		if(res != 0)
 		{
 			WebcfgError("curl_easy_perform() failed: %s\n", curl_easy_strerror(res));
+			WebcfgError("curl_easy_perform() error code %d, detail: %s\n", res, (curl_errbuf[0] != '\0') ? curl_errbuf : "none");
+			if(res == CURLE_RECV_ERROR || res == CURLE_SSL_CONNECT_ERROR || res == CURLE_SSL_CERTPROBLEM || res == CURLE_SSL_ENGINE_NOTFOUND || res == CURLE_SSL_ENGINE_SETFAILED)
+			{
+				WebcfgError("mTLS: TLS level failure, check the client cert and engine in the mTLS logs above\n");
+			}
 		}
 		else
 		{
