@@ -204,8 +204,8 @@ WEBCFG_STATUS checkAkerDoc();
 static rdkcertselector_h g_certSel = NULL;
 
 /*
-* @brief curl debug callback. Only informational text (TLS handshake progress) is logged,
-* headers and body are skipped so the auth token is never printed.
+* @brief Filters curl debug output to log only TLS protocol progress.
+* @details Omits certificate, key, engine, header, and body details.
 */
 static int webcfg_mtls_debug_cb(CURL *handle, curl_infotype type, char *data, size_t size, void *userp)
 {
@@ -214,7 +214,7 @@ static int webcfg_mtls_debug_cb(CURL *handle, curl_infotype type, char *data, si
 
 	(void) handle;
 	(void) userp;
-	if(type == CURLINFO_TEXT && data != NULL)
+	if(type == CURLINFO_TEXT && data != NULL && size > 4 && strncmp(data, "TLSv", 4) == 0)
 	{
 		n = (size < sizeof(line) - 1) ? size : sizeof(line) - 1;
 		memcpy(line, data, n);
@@ -223,7 +223,7 @@ static int webcfg_mtls_debug_cb(CURL *handle, curl_infotype type, char *data, si
 		{
 			line[--n] = '\0';
 		}
-		WebcfgInfo("mTLS curl: %s\n", line);
+		WebcfgDebug("mTLS curl: %s\n", line);
 	}
 	return 0;
 }
@@ -243,7 +243,7 @@ static int webcfg_set_mtls_cert(CURL *curl)
 
 	if(g_certSel == NULL)
 	{
-		WebcfgInfo("mTLS: Initializing cert selector for group %s\n", WEBCFG_CERT_GROUP);
+		WebcfgInfo("mTLS: Initializing cert selector\n");
 		g_certSel = rdkcertselector_new(DEFAULT_CONFIG, DEFAULT_HROT, WEBCFG_CERT_GROUP);
 		if(g_certSel == NULL)
 		{
@@ -256,7 +256,7 @@ static int webcfg_set_mtls_cert(CURL *curl)
 	certStat = rdkcertselector_getCert(g_certSel, &certUri, &certPass);
 	if(certStat != certselectorOk || certUri == NULL || certPass == NULL)
 	{
-		WebcfgError("mTLS: failed to get client cert from cert selector, status %d\n", certStat);
+		WebcfgError("mTLS: failed to get client cert, status %d\n", certStat);
 		rdkcertselector_free(&g_certSel);
 		return -1;
 	}
@@ -271,22 +271,21 @@ static int webcfg_set_mtls_cert(CURL *curl)
 	if(engine != NULL && engine[0] != '\0')
 	{
 		res = curl_easy_setopt(curl, CURLOPT_SSLENGINE, engine);
-		WebcfgInfo("mTLS: CURLOPT_SSLENGINE %s result %d\n", engine, res);
+		WebcfgDebug("mTLS: ssl engine set, result %d\n", res);
 	}
 	else
 	{
 		res = curl_easy_setopt(curl, CURLOPT_SSLENGINE_DEFAULT, 1L);
-		WebcfgInfo("mTLS: no hrot engine, CURLOPT_SSLENGINE_DEFAULT result %d\n", res);
+		WebcfgDebug("mTLS: default ssl engine set, result %d\n", res);
 	}
-	WebcfgInfo("mTLS: using cert %s, cert type %s\n", certFile, WEBCFG_CERT_TYPE);
 
 	res = curl_easy_setopt(curl, CURLOPT_SSLCERTTYPE, WEBCFG_CERT_TYPE);
-	WebcfgInfo("mTLS: CURLOPT_SSLCERTTYPE %s result %d\n", WEBCFG_CERT_TYPE, res);
+	WebcfgDebug("mTLS: cert type set, result %d\n", res);
 	// libcurl keeps its own copy, the cert selector wipes certPass on setCurlStatus/free
 	res = curl_easy_setopt(curl, CURLOPT_KEYPASSWD, certPass);
-	WebcfgInfo("mTLS: CURLOPT_KEYPASSWD result %d\n", res);
+	WebcfgDebug("mTLS: cert credential set, result %d\n", res);
 	res = curl_easy_setopt(curl, CURLOPT_SSLCERT, certFile);
-	WebcfgInfo("mTLS: CURLOPT_SSLCERT result %d\n", res);
+	WebcfgDebug("mTLS: client cert set, result %d\n", res);
 
 	res = curl_easy_setopt(curl, CURLOPT_DEBUGFUNCTION, webcfg_mtls_debug_cb);
 	res = curl_easy_setopt(curl, CURLOPT_VERBOSE, 1L);
@@ -552,10 +551,11 @@ WEBCFG_STATUS webcfg_http_request(char **configData, int r_count, int status, lo
 		if(res != 0)
 		{
 			WebcfgError("curl_easy_perform() failed: %s\n", curl_easy_strerror(res));
-			WebcfgError("curl_easy_perform() error code %d, detail: %s\n", res, (curl_errbuf[0] != '\0') ? curl_errbuf : "none");
+			// curl error detail can carry cert/key details, keep it at debug level
+			WebcfgDebug("curl_easy_perform() error code %d, detail: %s\n", res, (curl_errbuf[0] != '\0') ? curl_errbuf : "none");
 			if(res == CURLE_RECV_ERROR || res == CURLE_SSL_CONNECT_ERROR || res == CURLE_SSL_CERTPROBLEM || res == CURLE_SSL_ENGINE_NOTFOUND || res == CURLE_SSL_ENGINE_SETFAILED)
 			{
-				WebcfgError("mTLS: TLS level failure, check the client cert and engine in the mTLS logs above\n");
+				WebcfgError("mTLS: TLS level failure, curl error %d\n", res);
 			}
 		}
 		else
