@@ -272,7 +272,6 @@ static int webcfg_set_mtls_cert(CURL *curl)
 	{
 		res = curl_easy_setopt(curl, CURLOPT_SSLENGINE, engine);
 		WebcfgInfo("mTLS: CURLOPT_SSLENGINE %s result %d\n", engine, res);
-		res = curl_easy_setopt(curl, CURLOPT_SSLENGINE_DEFAULT, 1L);
 	}
 	else
 	{
