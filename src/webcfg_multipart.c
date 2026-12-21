@@ -333,6 +333,7 @@ WEBCFG_STATUS webcfg_http_request(char **configData, int r_count, int status, lo
 	char curl_errbuf[CURL_ERROR_SIZE] = {'\0'};
 #if defined(LIBRDKCERTSELECTOR)
 	int certAttempt = 0;
+	rdkcertselectorRetry_t certRetry = NO_RETRY;
 #endif
 
 	curl = curl_easy_init();
@@ -535,7 +536,10 @@ WEBCFG_STATUS webcfg_http_request(char **configData, int r_count, int status, lo
 			certAttempt++;
 			res = curl_easy_perform(curl);
 			WebcfgInfo("mTLS: cert attempt %d, curl response %d\n", certAttempt, res);
-		} while(certAttempt < LIST_MAX && rdkcertselector_setCurlStatus(g_certSel, res, webConfigURL) == TRY_ANOTHER);
+			// always report the result of every attempt to the cert selector, including the last one,
+			// otherwise it keeps its credential and rejects the next getCert()
+			certRetry = rdkcertselector_setCurlStatus(g_certSel, res, webConfigURL);
+		} while(certRetry == TRY_ANOTHER && certAttempt < LIST_MAX);
 		if(certAttempt > 0 && res != CURLE_OK)
 		{
 			WebcfgError("mTLS: cloud connection failed after trying %d cert(s) from cert selector, curl error %d\n", certAttempt, res);

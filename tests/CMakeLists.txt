@@ -435,6 +435,38 @@ endif (FEATURE_SUPPORT_AKER)
 target_link_libraries (test_cmocka_multipart gcov -Wl,--no-as-needed )
 
 #-------------------------------------------------------------------------------
+#   test_cmocka_multipart_mtls: webcfg_http_request with the cert selector enabled
+#   (LIBRDKCERTSELECTOR) and the cert selector mocked, independent of RDK_CERT_SELECTOR
+#-------------------------------------------------------------------------------
+add_test(NAME test_cmocka_multipart_mtls COMMAND ${MEMORY_CHECK} ./test_cmocka_multipart_mtls)
+
+set(SOURCES test_cmocka_multipart_mtls.c ../src/webcfg_param.c ../src/webcfg_multipart.c ../src/webcfg_helpers.c ../src/webcfg.c ../src/webcfg_auth.c ../src/webcfg_notify.c ../src/webcfg_db.c ../src/webcfg_pack.c ../src/webcfg_blob.c ../src/webcfg_event.c ../src/webcfg_generic_pc.c ../src/webcfg_metadata.c ../src/webcfg_timer.c)
+
+if (WEBCONFIG_BIN_SUPPORT)
+set(SOURCES ${SOURCES} ../src/webcfg_rbus.c)
+endif (WEBCONFIG_BIN_SUPPORT)
+
+if (FEATURE_SUPPORT_AKER)
+set(SOURCES ${SOURCES} ../src/webcfg_client.c ../src/webcfg_aker.c)
+endif (FEATURE_SUPPORT_AKER)
+
+add_executable(test_cmocka_multipart_mtls ${SOURCES})
+target_compile_definitions(test_cmocka_multipart_mtls PRIVATE LIBRDKCERTSELECTOR)
+target_include_directories(test_cmocka_multipart_mtls BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/mocks)
+
+target_link_libraries (test_cmocka_multipart_mtls -lcmocka -lcunit -lmsgpackc -lpthread  -lm -luuid -ltrower-base64 -lwdmp-c -lcimplog -lcjson -lwrp-c -lcurl )
+
+if (WEBCONFIG_BIN_SUPPORT)
+target_link_libraries (test_cmocka_multipart_mtls -lrbus)
+endif (WEBCONFIG_BIN_SUPPORT)
+
+if (FEATURE_SUPPORT_AKER)
+target_link_libraries (test_cmocka_multipart_mtls -llibparodus -lnanomsg)
+endif (FEATURE_SUPPORT_AKER)
+
+target_link_libraries (test_cmocka_multipart_mtls gcov -Wl,--no-as-needed )
+
+#-------------------------------------------------------------------------------
 #   test_auth
 #-------------------------------------------------------------------------------
 add_test(NAME test_auth COMMAND ${MEMORY_CHECK} ./test_auth)
