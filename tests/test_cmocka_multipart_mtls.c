@@ -50,27 +50,74 @@
 /*                                  curl mock                                 */
 /*----------------------------------------------------------------------------*/
 #define MAX_QUEUED_RESULTS 16
+#define OPT_LEN 64
 
+#if LIBCURL_VERSION_NUM >= 0x075500
+#define OPT_PROTOCOLS CURLOPT_PROTOCOLS_STR
+#define OPT_REDIR_PROTOCOLS CURLOPT_REDIR_PROTOCOLS_STR
+#else
+#define OPT_PROTOCOLS CURLOPT_PROTOCOLS
+#define OPT_REDIR_PROTOCOLS CURLOPT_REDIR_PROTOCOLS
+#endif
+
+/* the client cert and protocol options of a curl handle */
+typedef struct
+{
+    char cert[OPT_LEN];
+    char certType[OPT_LEN];
+    char pass[OPT_LEN];
+    char engine[OPT_LEN];
+    long engineDefault;
+    char protocols[OPT_LEN];
+    char redirProtocols[OPT_LEN];
+} curl_opts_t;
+
+static curl_opts_t g_opts;                          /* options of the current handle */
+static curl_opts_t g_perform[MAX_QUEUED_RESULTS];   /* options of the handle at every curl_easy_perform() */
 static int g_performCalls = 0;
 static CURLcode g_performResults[MAX_QUEUED_RESULTS];
 static int g_performResultCount = 0;
 static long g_httpCode = 0;
+static int g_failOption = -1;                       /* curl option that can not be set, -1 for none */
+static int g_failOptionSkip = 0;                    /* successful sets of that option before it starts to fail */
+static CURLcode g_failOptionResult = CURLE_OK;
 
 int Get_Webconfig_URL(char *pString)
 {
-    strcpy(pString, "http://example.com/config.xml");
+    strcpy(pString, "https://example.com/config.xml");
     return 0;
 }
 
 int Get_Supplementary_URL(char *name, char *pString)
 {
     UNUSED(name);
-    strcpy(pString, "http://example.com/config.xml");
+    strcpy(pString, "https://example.com/config.xml");
     return 0;
 }
 
+static void copy_opt(char *dst, const char *src)
+{
+    snprintf(dst, OPT_LEN, "%s", (src != NULL) ? src : "");
+}
+
+#if LIBCURL_VERSION_NUM < 0x075500
+static void copy_protocols(char *dst, long protocols)
+{
+    if(protocols == (long) CURLPROTO_HTTPS)
+    {
+        copy_opt(dst, "https");
+    }
+    else
+    {
+        snprintf(dst, OPT_LEN, "other %ld", protocols);
+    }
+}
+#endif
+
+/* every request gets a new handle without any option */
 CURL *curl_easy_init(void)
 {
+    memset(&g_opts, 0, sizeof(g_opts));
     return (CURL *) &g_performCalls;
 }
 
@@ -80,6 +127,8 @@ CURLcode curl_easy_perform(CURL *curl)
     CURLcode rc = CURLE_OK;
 
     UNUSED(curl);
+    assert_true(g_performCalls < MAX_QUEUED_RESULTS);
+    g_perform[g_performCalls] = g_opts;
     if(g_performCalls < g_performResultCount)
     {
         rc = g_performResults[g_performCalls];
@@ -90,8 +139,58 @@ CURLcode curl_easy_perform(CURL *curl)
 
 CURLcode curl_easy_setopt(CURL *easy, CURLoption option, ...)
 {
+    va_list args;
+
     UNUSED(easy);
-    UNUSED(option);
+    if((int) option == g_failOption)
+    {
+        if(g_failOptionSkip > 0)
+        {
+            g_failOptionSkip--;
+        }
+        else
+        {
+            return g_failOptionResult;
+        }
+    }
+
+    va_start(args, option);
+    switch((int) option)
+    {
+        case CURLOPT_SSLCERT:
+            copy_opt(g_opts.cert, va_arg(args, char *));
+            break;
+        case CURLOPT_SSLCERTTYPE:
+            copy_opt(g_opts.certType, va_arg(args, char *));
+            break;
+        case CURLOPT_KEYPASSWD:
+            copy_opt(g_opts.pass, va_arg(args, char *));
+            break;
+        case CURLOPT_SSLENGINE:
+            copy_opt(g_opts.engine, va_arg(args, char *));
+            break;
+        case CURLOPT_SSLENGINE_DEFAULT:
+            g_opts.engineDefault = va_arg(args, long);
+            break;
+#if LIBCURL_VERSION_NUM >= 0x075500
+        case CURLOPT_PROTOCOLS_STR:
+            copy_opt(g_opts.protocols, va_arg(args, char *));
+            break;
+        case CURLOPT_REDIR_PROTOCOLS_STR:
+            copy_opt(g_opts.redirProtocols, va_arg(args, char *));
+            break;
+#else
+        case CURLOPT_PROTOCOLS:
+            copy_protocols(g_opts.protocols, va_arg(args, long));
+            break;
+        case CURLOPT_REDIR_PROTOCOLS:
+            copy_protocols(g_opts.redirProtocols, va_arg(args, long));
+            break;
+#endif
+        default:
+            break;
+    }
+    va_end(args);
     return CURLE_OK;
 }
 
@@ -125,6 +224,7 @@ void curl_easy_cleanup(CURL *easy)
 /*----------------------------------------------------------------------------*/
 /* BEGIN CERT SELECTOR MOCK */
 static int g_certCount = 3;          /* certs the selector can offer */
+static int g_engineOn = 0;           /* the selector returns an engine */
 static int g_selInitFails = 0;       /* rdkcertselector_new() returns NULL */
 static int g_selIdx = 0;             /* index of the cert offered next */
 static int g_selWaitingStatus = 0;   /* getCert() done, setCurlStatus() not called yet */
@@ -134,6 +234,7 @@ static int g_getCalls = 0;
 static int g_setCalls = 0;
 static char g_selUri[32];
 static char g_selPass[8];
+static char g_selEngine[] = "mockengine";
 
 struct rdkcertselector_s
 {
@@ -171,6 +272,9 @@ rdkcertselector_h rdkcertselector_new(const char *certsel_path, const char *hrot
 void rdkcertselector_free(rdkcertselector_h *thiscertsel)
 {
     g_freeCalls++;
+    /* freeing the selector drops the pending credential */
+    g_selWaitingStatus = 0;
+    memset(g_selPass, 0, sizeof(g_selPass));
     if(thiscertsel != NULL && *thiscertsel != NULL)
     {
         free(*thiscertsel);
@@ -181,7 +285,7 @@ void rdkcertselector_free(rdkcertselector_h *thiscertsel)
 char *rdkcertselector_getEngine(rdkcertselector_h thiscertsel)
 {
     UNUSED(thiscertsel);
-    return NULL;
+    return g_engineOn ? g_selEngine : NULL;
 }
 
 rdkcertselectorStatus_t rdkcertselector_getCert(rdkcertselector_h thiscertsel, char **cert_uri, char **cert_pass)
@@ -237,6 +341,7 @@ rdkcertselectorRetry_t rdkcertselector_setCurlStatus(rdkcertselector_h thiscerts
 static void reset_mocks(void)
 {
     g_certCount = 3;
+    g_engineOn = 0;
     g_selInitFails = 0;
     g_selIdx = 0;
     g_selWaitingStatus = 0;
@@ -247,6 +352,11 @@ static void reset_mocks(void)
     g_performCalls = 0;
     g_performResultCount = 0;
     g_httpCode = 304;
+    g_failOption = -1;
+    g_failOptionSkip = 0;
+    g_failOptionResult = CURLE_OK;
+    memset(&g_opts, 0, sizeof(g_opts));
+    memset(g_perform, 0, sizeof(g_perform));
 }
 
 static void queue_result(CURLcode rc)
@@ -270,6 +380,35 @@ static WEBCFG_STATUS do_sync(long *code)
     free(transaction_id);
     free(config);
     return ret;
+}
+
+/* the cert selector offers certs /mock/cert0, /mock/cert1, ... */
+static void assert_cert_path(int attempt, int certIndex)
+{
+    char expected[OPT_LEN];
+
+    snprintf(expected, sizeof(expected), "/mock/cert%d", certIndex);
+    assert_string_equal(g_perform[attempt].cert, expected);   /* file:// scheme removed */
+}
+
+/* what the handle must have at every attempt: cert, credential, cert type, engine and https only */
+static void assert_mtls_attempt(int attempt, int certIndex)
+{
+    assert_cert_path(attempt, certIndex);
+    assert_string_equal(g_perform[attempt].certType, "P12");
+    assert_string_equal(g_perform[attempt].pass, "pw");
+    assert_string_equal(g_perform[attempt].protocols, "https");
+    assert_string_equal(g_perform[attempt].redirProtocols, "https");
+    if(g_engineOn)
+    {
+        assert_string_equal(g_perform[attempt].engine, "mockengine");
+        assert_int_equal(g_perform[attempt].engineDefault, 0);
+    }
+    else
+    {
+        assert_string_equal(g_perform[attempt].engine, "");
+        assert_int_equal(g_perform[attempt].engineDefault, 1);
+    }
 }
 
 /* start every test without a cert selector instance, a request with no cert makes webcfg release it */
@@ -307,6 +446,7 @@ static void test_mtls_selector_init_fails(void **state)
     assert_int_equal(code, 304);
     assert_int_equal(g_performCalls, 1);
     assert_int_equal(g_setCalls, 1);
+    assert_mtls_attempt(0, 0);
 }
 
 /* no certificate is available: no connection is made, the selector is released and used again later */
@@ -332,9 +472,10 @@ static void test_mtls_no_cert_available(void **state)
     assert_int_equal(g_newCalls, 2);
     assert_int_equal(g_performCalls, 1);
     assert_int_equal(g_setCalls, 1);
+    assert_mtls_attempt(0, 0);
 }
 
-/* certificate errors move on to the next certificates in the same request */
+/* certificate errors move on to the next certificates in the same request, each attempt uses its own cert */
 static void test_mtls_cert_fallback(void **state)
 {
     long code = -1;
@@ -350,6 +491,9 @@ static void test_mtls_cert_fallback(void **state)
     assert_int_equal(g_performCalls, 3);
     assert_int_equal(g_setCalls, 3);
     assert_int_equal(g_freeCalls, 0);
+    assert_mtls_attempt(0, 0);
+    assert_mtls_attempt(1, 1);
+    assert_mtls_attempt(2, 2);
 }
 
 /* a failure that is not a certificate problem is not retried with another cert, the next request connects */
@@ -366,6 +510,7 @@ static void test_mtls_non_cert_failure(void **state)
     assert_int_equal(g_getCalls, 1);
     assert_int_equal(g_performCalls, 1);
     assert_int_equal(g_setCalls, 1);
+    assert_mtls_attempt(0, 0);
 
     g_httpCode = 304;
     assert_int_equal(do_sync(&code), WEBCFG_SUCCESS);
@@ -373,6 +518,7 @@ static void test_mtls_non_cert_failure(void **state)
     assert_int_equal(g_getCalls, 2);
     assert_int_equal(g_performCalls, 2);
     assert_int_equal(g_setCalls, 2);
+    assert_mtls_attempt(1, 0);
 }
 
 /* every cert fails: the result of every attempt is reported, the next sync still connects */
@@ -393,6 +539,10 @@ static void test_mtls_retry_exhausted_then_next_sync(void **state)
     assert_int_equal(g_getCalls, LIST_MAX);
     assert_int_equal(g_performCalls, LIST_MAX);
     assert_int_equal(g_setCalls, LIST_MAX);
+    for(i = 0; i < LIST_MAX; i++)
+    {
+        assert_mtls_attempt(i, i);
+    }
 
     g_httpCode = 304;
     assert_int_equal(do_sync(&code), WEBCFG_SUCCESS);
@@ -400,6 +550,7 @@ static void test_mtls_retry_exhausted_then_next_sync(void **state)
     assert_int_equal(g_getCalls, LIST_MAX + 1);
     assert_int_equal(g_performCalls, LIST_MAX + 1);
     assert_int_equal(g_setCalls, LIST_MAX + 1);
+    assert_mtls_attempt(LIST_MAX, 0);
 }
 
 /* the last allowed attempt succeeds: its result is reported too, the next sync still connects */
@@ -419,12 +570,14 @@ static void test_mtls_last_attempt_succeeds(void **state)
     assert_int_equal(code, 304);
     assert_int_equal(g_performCalls, LIST_MAX);
     assert_int_equal(g_setCalls, LIST_MAX);
+    assert_mtls_attempt(LIST_MAX - 1, LIST_MAX - 1);
 
     assert_int_equal(do_sync(&code), WEBCFG_SUCCESS);
     assert_int_equal(code, 304);
     assert_int_equal(g_getCalls, LIST_MAX + 1);
     assert_int_equal(g_performCalls, LIST_MAX + 1);
     assert_int_equal(g_setCalls, LIST_MAX + 1);
+    assert_mtls_attempt(LIST_MAX, 0);
 }
 
 /* the selector keeps offering certs: the request stops at the attempt limit, the selector is still usable */
@@ -450,6 +603,149 @@ static void test_mtls_attempt_limit_reached(void **state)
     assert_int_equal(code, 304);
     assert_int_equal(g_performCalls, LIST_MAX + 1);
     assert_int_equal(g_setCalls, LIST_MAX + 1);
+    assert_mtls_attempt(LIST_MAX, LIST_MAX);
+}
+
+/* the engine of the cert selector is used for the connection, instead of the default engine */
+static void test_mtls_engine_from_selector(void **state)
+{
+    long code = -1;
+
+    UNUSED(state);
+    g_engineOn = 1;
+    assert_int_equal(do_sync(&code), WEBCFG_SUCCESS);
+    assert_int_equal(code, 304);
+    assert_int_equal(g_performCalls, 1);
+    assert_mtls_attempt(0, 0);
+}
+
+/* a cert option or the engine can not be set: nothing is sent, the pending credential is dropped
+   by releasing the selector, the next request connects */
+static void test_mtls_setup_option_failure(void **state)
+{
+    static const struct
+    {
+        int option;
+        CURLcode result;
+        int engine;
+    } cases[] = {
+        { (int) CURLOPT_SSLENGINE, CURLE_SSL_ENGINE_NOTFOUND, 1 },
+        { (int) CURLOPT_SSLCERTTYPE, CURLE_BAD_FUNCTION_ARGUMENT, 0 },
+        { (int) CURLOPT_KEYPASSWD, CURLE_BAD_FUNCTION_ARGUMENT, 0 },
+        { (int) CURLOPT_SSLCERT, CURLE_SSL_CERTPROBLEM, 0 }
+    };
+    size_t i;
+    long code;
+    int newCalls;
+
+    UNUSED(state);
+    for(i = 0; i < (sizeof(cases) / sizeof(cases[0])); i++)
+    {
+        code = -1;
+        reset_mocks();
+        g_engineOn = cases[i].engine;
+        g_failOption = cases[i].option;
+        g_failOptionResult = cases[i].result;
+        g_httpCode = 0;
+        assert_int_equal(do_sync(&code), WEBCFG_SUCCESS);
+        assert_int_equal(code, 0);
+        assert_int_equal(g_getCalls, 1);
+        assert_int_equal(g_performCalls, 0);
+        assert_int_equal(g_setCalls, 0);
+        assert_int_equal(g_freeCalls, 1);
+        assert_int_equal(g_selWaitingStatus, 0);
+
+        /* the released selector is created again by the next request */
+        newCalls = g_newCalls;
+        g_failOption = -1;
+        g_httpCode = 304;
+        assert_int_equal(do_sync(&code), WEBCFG_SUCCESS);
+        assert_int_equal(code, 304);
+        assert_int_equal(g_newCalls, newCalls + 1);
+        assert_int_equal(g_performCalls, 1);
+        assert_int_equal(g_setCalls, 1);
+        assert_mtls_attempt(0, 0);
+    }
+}
+
+/* the first cert fails with a cert error and the options of the next cert can not be set: no connection is made
+   with the first cert again or with a half configured one, the selector is released, the next request connects */
+static void test_mtls_setup_failure_on_next_cert(void **state)
+{
+    long code = -1;
+    int newCalls;
+
+    UNUSED(state);
+    g_certCount = 3;
+    g_httpCode = 0;
+    queue_result((CURLcode) 58);
+    g_failOption = (int) CURLOPT_SSLCERT;
+    g_failOptionSkip = 1;       /* the cert of the first attempt is set, the one of the second attempt fails */
+    g_failOptionResult = CURLE_SSL_CERTPROBLEM;
+    assert_int_equal(do_sync(&code), WEBCFG_SUCCESS);
+    assert_int_equal(code, 0);
+    assert_int_equal(g_getCalls, 2);
+    assert_int_equal(g_performCalls, 1);
+    assert_int_equal(g_setCalls, 1);
+    assert_int_equal(g_freeCalls, 1);
+    assert_int_equal(g_selWaitingStatus, 0);
+    assert_mtls_attempt(0, 0);
+
+    newCalls = g_newCalls;
+    g_failOption = -1;
+    g_httpCode = 304;
+    assert_int_equal(do_sync(&code), WEBCFG_SUCCESS);
+    assert_int_equal(code, 304);
+    assert_int_equal(g_newCalls, newCalls + 1);
+    assert_int_equal(g_performCalls, 2);
+    assert_mtls_attempt(1, 0);
+}
+
+/* the https only restriction can not be set: nothing is sent and no cert is taken from the selector */
+static void test_mtls_https_only_failure(void **state)
+{
+    static const int options[] = { (int) OPT_PROTOCOLS, (int) OPT_REDIR_PROTOCOLS };
+    size_t i;
+    long code;
+
+    UNUSED(state);
+    for(i = 0; i < (sizeof(options) / sizeof(options[0])); i++)
+    {
+        code = -1;
+        reset_mocks();
+        g_failOption = options[i];
+        g_failOptionResult = CURLE_UNKNOWN_OPTION;
+        g_httpCode = 0;
+        assert_int_equal(do_sync(&code), WEBCFG_SUCCESS);
+        assert_int_equal(code, 0);
+        assert_int_equal(g_getCalls, 0);
+        assert_int_equal(g_performCalls, 0);
+
+        g_failOption = -1;
+        g_httpCode = 304;
+        assert_int_equal(do_sync(&code), WEBCFG_SUCCESS);
+        assert_int_equal(code, 304);
+        assert_int_equal(g_performCalls, 1);
+        assert_mtls_attempt(0, 0);
+    }
+}
+
+/* the default engine is optional: the cert is still presented when it can not be set */
+static void test_mtls_default_engine_failure_not_fatal(void **state)
+{
+    long code = -1;
+
+    UNUSED(state);
+    g_failOption = (int) CURLOPT_SSLENGINE_DEFAULT;
+    g_failOptionResult = CURLE_NOT_BUILT_IN;
+    assert_int_equal(do_sync(&code), WEBCFG_SUCCESS);
+    assert_int_equal(code, 304);
+    assert_int_equal(g_performCalls, 1);
+    assert_int_equal(g_perform[0].engineDefault, 0);
+    assert_cert_path(0, 0);
+    assert_string_equal(g_perform[0].certType, "P12");
+    assert_string_equal(g_perform[0].pass, "pw");
+    assert_string_equal(g_perform[0].protocols, "https");
 }
 
 int main(void)
@@ -461,7 +757,12 @@ int main(void)
         cmocka_unit_test_setup(test_mtls_non_cert_failure, test_setup),
         cmocka_unit_test_setup(test_mtls_retry_exhausted_then_next_sync, test_setup),
         cmocka_unit_test_setup(test_mtls_last_attempt_succeeds, test_setup),
-        cmocka_unit_test_setup(test_mtls_attempt_limit_reached, test_setup)
+        cmocka_unit_test_setup(test_mtls_attempt_limit_reached, test_setup),
+        cmocka_unit_test_setup(test_mtls_engine_from_selector, test_setup),
+        cmocka_unit_test_setup(test_mtls_setup_option_failure, test_setup),
+        cmocka_unit_test_setup(test_mtls_setup_failure_on_next_cert, test_setup),
+        cmocka_unit_test_setup(test_mtls_https_only_failure, test_setup),
+        cmocka_unit_test_setup(test_mtls_default_engine_failure_not_fatal, test_setup)
     };
 
     return cmocka_run_group_tests(tests, NULL, NULL);

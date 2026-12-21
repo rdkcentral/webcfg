@@ -33,4 +33,4 @@ make test
 
 # Mutual TLS to the config server
 
-When built with `-DRDK_CERT_SELECTOR=ON`, the config server request presents a client certificate selected by the RDK cert selector ([rdk-cert-config](https://github.com/rdkcentral/rdk-cert-config)) for the `MTLS` usage group. The certificates, their order and the OpenSSL engine come from the platform cert selector configuration. On a certificate error the request is retried with the next available certificate. Related logs are prefixed with `mTLS`.
+When built with `-DRDK_CERT_SELECTOR=ON`, the config server request presents a client certificate selected by the RDK cert selector ([rdk-cert-config](https://github.com/rdkcentral/rdk-cert-config)) for the `MTLS` usage group. The certificates, their order and the OpenSSL engine come from the platform cert selector configuration. On a certificate error the request is retried with the next available certificate. The request and its redirects are restricted to https, and nothing is sent when the client certificate is not available or cannot be configured. Related logs are prefixed with `mTLS`.

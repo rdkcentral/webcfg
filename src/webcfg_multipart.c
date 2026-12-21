@@ -229,8 +229,49 @@ static int webcfg_mtls_debug_cb(CURL *handle, curl_infotype type, char *data, si
 }
 
 /*
+* @brief mTLS only applies to https, refuse plain http for the request and for redirects.
+* @return 0 when the restriction is set, -1 otherwise.
+*/
+static int webcfg_set_https_only(CURL *curl)
+{
+	CURLcode res;
+
+#if LIBCURL_VERSION_NUM >= 0x075500
+	res = curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+	if(res == CURLE_OK)
+	{
+		res = curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+	}
+#else
+	res = curl_easy_setopt(curl, CURLOPT_PROTOCOLS, (long) CURLPROTO_HTTPS);
+	if(res == CURLE_OK)
+	{
+		res = curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, (long) CURLPROTO_HTTPS);
+	}
+#endif
+	if(res != CURLE_OK)
+	{
+		WebcfgError("mTLS: failed to restrict the cloud connection to https, curl error %d\n", res);
+		return -1;
+	}
+	return 0;
+}
+
+/*
+* @brief A client cert option could not be set: release the cert selector so that it drops the pending credential.
+* @return always -1
+*/
+static int webcfg_mtls_setup_failed(CURLcode res, const char *option)
+{
+	WebcfgError("mTLS: failed to set the %s on the cloud connection, curl error %d\n", option, res);
+	rdkcertselector_free(&g_certSel);
+	return -1;
+}
+
+/*
 * @brief Set the client cert (mutual TLS) returned by the cert selector on the curl handle.
-* @return 0 when a client cert is set, -1 when no cert is available.
+* @return 0 when the client cert is fully configured, -1 when no cert is available or a cert option
+*         could not be set; the cert selector is released in that case so the next request starts clean.
 */
 static int webcfg_set_mtls_cert(CURL *curl)
 {
@@ -271,21 +312,36 @@ static int webcfg_set_mtls_cert(CURL *curl)
 	if(engine != NULL && engine[0] != '\0')
 	{
 		res = curl_easy_setopt(curl, CURLOPT_SSLENGINE, engine);
-		WebcfgDebug("mTLS: ssl engine set, result %d\n", res);
+		if(res != CURLE_OK)
+		{
+			return webcfg_mtls_setup_failed(res, "ssl engine");
+		}
+		WebcfgDebug("mTLS: ssl engine set\n");
 	}
 	else
 	{
+		// optional, the client cert below is presented without the default engine too
 		res = curl_easy_setopt(curl, CURLOPT_SSLENGINE_DEFAULT, 1L);
 		WebcfgDebug("mTLS: default ssl engine set, result %d\n", res);
 	}
 
 	res = curl_easy_setopt(curl, CURLOPT_SSLCERTTYPE, WEBCFG_CERT_TYPE);
-	WebcfgDebug("mTLS: cert type set, result %d\n", res);
+	if(res != CURLE_OK)
+	{
+		return webcfg_mtls_setup_failed(res, "cert type");
+	}
 	// libcurl keeps its own copy, the cert selector wipes certPass on setCurlStatus/free
 	res = curl_easy_setopt(curl, CURLOPT_KEYPASSWD, certPass);
-	WebcfgDebug("mTLS: cert credential set, result %d\n", res);
+	if(res != CURLE_OK)
+	{
+		return webcfg_mtls_setup_failed(res, "cert credential");
+	}
 	res = curl_easy_setopt(curl, CURLOPT_SSLCERT, certFile);
-	WebcfgDebug("mTLS: client cert set, result %d\n", res);
+	if(res != CURLE_OK)
+	{
+		return webcfg_mtls_setup_failed(res, "client cert");
+	}
+	WebcfgDebug("mTLS: client cert set\n");
 
 	res = curl_easy_setopt(curl, CURLOPT_DEBUGFUNCTION, webcfg_mtls_debug_cb);
 	res = curl_easy_setopt(curl, CURLOPT_VERBOSE, 1L);
@@ -517,32 +573,40 @@ WEBCFG_STATUS webcfg_http_request(char **configData, int r_count, int status, lo
 #if defined(LIBRDKCERTSELECTOR)
 		// Present the device client cert (mutual TLS), retry with the next cert on cert errors
 		WebcfgInfo("Establishing cloud connection using mTLS\n");
-		do
+		if(webcfg_set_https_only(curl) != 0)
 		{
-			if(certAttempt > 0)
-			{
-				// discard the response of the previous attempt
-				data.size = 0;
-				data.data[0] = '\0';
-				curl_errbuf[0] = '\0';
-			}
-			if(webcfg_set_mtls_cert(curl) != 0)
-			{
-				// mTLS is mandatory, do not connect without a client cert; the sync retry will try again
-				WebcfgError("mTLS: no client cert available from cert selector, cloud connection not attempted\n");
-				res = CURLE_SSL_CERTPROBLEM;
-				break;
-			}
-			certAttempt++;
-			res = curl_easy_perform(curl);
-			WebcfgInfo("mTLS: cert attempt %d, curl response %d\n", certAttempt, res);
-			// always report the result of every attempt to the cert selector, including the last one,
-			// otherwise it keeps its credential and rejects the next getCert()
-			certRetry = rdkcertselector_setCurlStatus(g_certSel, res, webConfigURL);
-		} while(certRetry == TRY_ANOTHER && certAttempt < LIST_MAX);
-		if(certAttempt > 0 && res != CURLE_OK)
+			WebcfgError("mTLS: https only restriction failed, cloud connection not attempted\n");
+			res = CURLE_UNSUPPORTED_PROTOCOL;
+		}
+		else
 		{
-			WebcfgError("mTLS: cloud connection failed after trying %d cert(s) from cert selector, curl error %d\n", certAttempt, res);
+			do
+			{
+				if(certAttempt > 0)
+				{
+					// discard the response of the previous attempt
+					data.size = 0;
+					data.data[0] = '\0';
+					curl_errbuf[0] = '\0';
+				}
+				if(webcfg_set_mtls_cert(curl) != 0)
+				{
+					// mTLS is mandatory, do not connect without a client cert that is fully configured; the sync retry will try again
+					WebcfgError("mTLS: client cert not available, cloud connection not attempted\n");
+					res = CURLE_SSL_CERTPROBLEM;
+					break;
+				}
+				certAttempt++;
+				res = curl_easy_perform(curl);
+				WebcfgInfo("mTLS: cert attempt %d, curl response %d\n", certAttempt, res);
+				// always report the result of every attempt to the cert selector, including the last one,
+				// otherwise it keeps its credential and rejects the next getCert()
+				certRetry = rdkcertselector_setCurlStatus(g_certSel, res, webConfigURL);
+			} while(certRetry == TRY_ANOTHER && certAttempt < LIST_MAX);
+			if(certAttempt > 0 && res != CURLE_OK)
+			{
+				WebcfgError("mTLS: cloud connection failed after trying %d cert(s) from cert selector, curl error %d\n", certAttempt, res);
+			}
 		}
 #else
 		// Perform the request, res will get the return code
