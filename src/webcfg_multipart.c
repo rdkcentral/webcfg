@@ -515,6 +515,7 @@ WEBCFG_STATUS webcfg_http_request(char **configData, int r_count, int status, lo
   		res = curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
 #if defined(LIBRDKCERTSELECTOR)
 		// Present the device client cert (mutual TLS), retry with the next cert on cert errors
+		WebcfgInfo("Establishing cloud connection using mTLS\n");
 		do
 		{
 			if(certAttempt > 0)
@@ -526,14 +527,19 @@ WEBCFG_STATUS webcfg_http_request(char **configData, int r_count, int status, lo
 			}
 			if(webcfg_set_mtls_cert(curl) != 0)
 			{
-				WebcfgError("mTLS: no client cert available, continuing without client cert\n");
-				res = curl_easy_perform(curl);
+				// mTLS is mandatory, do not connect without a client cert; the sync retry will try again
+				WebcfgError("mTLS: no client cert available from cert selector, cloud connection not attempted\n");
+				res = CURLE_SSL_CERTPROBLEM;
 				break;
 			}
 			certAttempt++;
 			res = curl_easy_perform(curl);
 			WebcfgInfo("mTLS: cert attempt %d, curl response %d\n", certAttempt, res);
 		} while(certAttempt < LIST_MAX && rdkcertselector_setCurlStatus(g_certSel, res, webConfigURL) == TRY_ANOTHER);
+		if(certAttempt > 0 && res != CURLE_OK)
+		{
+			WebcfgError("mTLS: cloud connection failed after trying %d cert(s) from cert selector, curl error %d\n", certAttempt, res);
+		}
 #else
 		// Perform the request, res will get the return code
 		res = curl_easy_perform(curl);
