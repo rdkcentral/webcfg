@@ -43,6 +43,9 @@
 
 #define UNUSED(x) (void )(x)
 
+/* used by the source under test (FOREVER() in webcfg.h) */
+int numLoops;
+
 #undef curl_easy_setopt
 #undef curl_easy_getinfo
 
