@@ -493,7 +493,9 @@ static void test_mtls_cert_fallback(void **state)
     assert_int_equal(g_getCalls, 3);
     assert_int_equal(g_performCalls, 3);
     assert_int_equal(g_setCalls, 3);
-    assert_int_equal(g_freeCalls, 0);
+    /* the selector is local to the request: created once, released when the request is done */
+    assert_int_equal(g_newCalls, 1);
+    assert_int_equal(g_freeCalls, 1);
     assert_mtls_attempt(0, 0);
     assert_mtls_attempt(1, 1);
     assert_mtls_attempt(2, 2);
@@ -583,7 +585,7 @@ static void test_mtls_last_attempt_succeeds(void **state)
     assert_mtls_attempt(LIST_MAX, 0);
 }
 
-/* the selector keeps offering certs: the request stops at the attempt limit, the selector is still usable */
+/* the selector keeps offering certs: the request stops at the attempt limit, the next request starts with a new selector */
 static void test_mtls_attempt_limit_reached(void **state)
 {
     long code = -1;
@@ -606,7 +608,7 @@ static void test_mtls_attempt_limit_reached(void **state)
     assert_int_equal(code, 304);
     assert_int_equal(g_performCalls, LIST_MAX + 1);
     assert_int_equal(g_setCalls, LIST_MAX + 1);
-    assert_mtls_attempt(LIST_MAX, LIST_MAX);
+    assert_mtls_attempt(LIST_MAX, 0);
 }
 
 /* the engine of the cert selector is used for the connection, instead of the default engine */

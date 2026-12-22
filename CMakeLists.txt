@@ -139,6 +139,27 @@ ExternalProject_Add(curl
 add_library(libcurl STATIC SHARED IMPORTED)
 add_dependencies(libcurl curl)
 endif()
+
+if (RDK_CERT_SELECTOR AND NOT FEATURE_SUPPORT_MQTTCM)
+# rdk-cert-config cert selector, used for the mTLS client cert of the config server request
+#-------------------------------------------------------------------------------
+ExternalProject_Add(rdkcertconfig-src
+    PREFIX ${CMAKE_CURRENT_BINARY_DIR}/_prefix/rdkcertconfig-src
+    GIT_REPOSITORY https://github.com/rdkcentral/rdk-cert-config.git
+    GIT_TAG "1.0.6"
+    CONFIGURE_COMMAND ""
+    BUILD_COMMAND ""
+    INSTALL_COMMAND ""
+)
+ExternalProject_Get_Property(rdkcertconfig-src SOURCE_DIR)
+ExternalProject_Add(rdkcertconfig
+    DEPENDS rdkcertconfig-src
+    PREFIX ${CMAKE_CURRENT_BINARY_DIR}/_prefix/rdkcertconfig
+    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/cmake/rdkcertconfig
+    CMAKE_ARGS -DCMAKE_INSTALL_PREFIX=${INSTALL_DIR} -DRDKCERTCONFIG_SRC=${SOURCE_DIR}
+)
+endif ()
+
 #find_library( LIB_CURL,
 #              NAMES curl
 #              PATHS /usr/lib64 )
@@ -211,6 +232,7 @@ if (( NOT BUILD_GIT) AND WEBCONFIG_BIN_SUPPORT)
 # rbus external dependency
 #-------------------------------------------------------------------------------
 ExternalProject_Add(rbus
+     DEPENDS cJSON
      PREFIX ${CMAKE_CURRENT_BINARY_DIR}/_prefix/rbus
      GIT_REPOSITORY https://github.com/rdkcentral/rbus.git
      GIT_TAG main

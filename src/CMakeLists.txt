@@ -76,6 +76,11 @@ set_property(TARGET ${PROJ_WEBCFG} PROPERTY C_STANDARD 99)
 set_property(TARGET ${PROJ_WEBCFG}.shared PROPERTY C_STANDARD 99)
 if (RDK_CERT_SELECTOR AND NOT FEATURE_SUPPORT_MQTTCM)
 target_link_libraries(${PROJ_WEBCFG}.shared -lRdkCertSelector)
+# non-Yocto builds build the selector from source first
+if (TARGET rdkcertconfig)
+add_dependencies(${PROJ_WEBCFG} rdkcertconfig)
+add_dependencies(${PROJ_WEBCFG}.shared rdkcertconfig)
+endif ()
 endif ()
 
 install (TARGETS ${PROJ_WEBCFG} DESTINATION lib${LIB_SUFFIX})
@@ -101,6 +106,10 @@ if (NOT FEATURE_SUPPORT_MQTTCM)
 set(COMMON_LIBS ${COMMON_LIBS} -lcurl)
 if (RDK_CERT_SELECTOR)
 set(COMMON_LIBS ${COMMON_LIBS} -lRdkCertSelector)
+# non-Yocto builds build the selector from source first
+if (TARGET rdkcertconfig)
+add_dependencies(webconfig rdkcertconfig)
+endif ()
 endif (RDK_CERT_SELECTOR)
 endif()
 
