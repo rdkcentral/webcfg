@@ -108,7 +108,6 @@ WEBCFG_STATUS initDB(char * db_file_path )
      if ((fstat(fd, &st) != 0) || (!S_ISREG(st.st_mode))) {
 	WebcfgError("The file is not regular file \n");
 	fclose(fp);
-	close(fd);	     
 	return WEBCFG_FAILURE;  
      }
   
@@ -119,7 +118,6 @@ WEBCFG_STATUS initDB(char * db_file_path )
      {
          WebcfgError("fread failed.\n");
 	 fclose(fp);
-	 close(fd);
          return WEBCFG_FAILURE;
      }
      fseeko(fp, 0, SEEK_SET);
@@ -128,7 +126,6 @@ WEBCFG_STATUS initDB(char * db_file_path )
      {
          WebcfgError("Memory allocation for data failed.\n");
          fclose(fp);
-         close(fd);
          return WEBCFG_FAILURE;
      }
      memset(data,0,(ch_count + 1));
@@ -136,18 +133,17 @@ WEBCFG_STATUS initDB(char * db_file_path )
      if (sz == (size_t)-1) 
 	{	
 		fclose(fp);
-                close(fd);
 		WebcfgError("fread failed.\n");
 		WEBCFG_FREE(data);
 		return WEBCFG_FAILURE;
 	}
      len = ch_count;
      fclose(fp);
-     close(fd);	
      dm = decodeData((void *)data, len);
      if(NULL == dm)
      {
 	 WebcfgError("Msgpack decode failed\n");
+	 WEBCFG_FREE(data);
          return WEBCFG_FAILURE;
      }
      else
@@ -170,7 +166,10 @@ WEBCFG_STATUS addNewDocEntry(size_t count)
      webcfgdbPackSize = webcfgdb_pack(webcfgdb_data, &data, count);
      WebcfgDebug("size of webcfgdbPackSize %zu\n", webcfgdbPackSize);
      WebcfgDebug("writeToDBFile %s\n", WEBCFG_DB_FILE);
-     writeToDBFile(WEBCFG_DB_FILE,(char *)data,webcfgdbPackSize);
+     if(!writeToDBFile(WEBCFG_DB_FILE,(char *)data,webcfgdbPackSize))
+     {
+	WebcfgError("Failed to write webconfig DB file %s\n", WEBCFG_DB_FILE);
+     }
      if(data)
      {
 	WEBCFG_FREE(data);
@@ -230,9 +229,19 @@ int writeToDBFile(char *db_file_path, char *data, size_t size)
 	}
 	if(data !=NULL)
 	{
-		fwrite(data, size, 1, fp);
-		fclose(fp);
-		return 1;
+		int ret = 1;
+		/* fwrite may succeed into the stdio buffer; a full filesystem is only reported by fclose */
+		if(fwrite(data, size, 1, fp) != 1)
+		{
+			WebcfgError("Failed to write data to file %s, errno %d: %s\n", db_file_path, errno, strerror(errno));
+			ret = 0;
+		}
+		if(fclose(fp) != 0)
+		{
+			WebcfgError("Failed to close/flush file %s, errno %d: %s\n", db_file_path, errno, strerror(errno));
+			ret = 0;
+		}
+		return ret;
 	}
 	else
 	{
