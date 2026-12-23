@@ -35,6 +35,12 @@ if (FEATURE_SUPPORT_AKER)
 add_definitions(-DFEATURE_SUPPORT_AKER)
 endif (FEATURE_SUPPORT_AKER)
 
+# RDK cert selector (rdk-cert-config) provides the client cert for the config server mTLS request
+if (RDK_CERT_SELECTOR AND NOT FEATURE_SUPPORT_MQTTCM)
+add_definitions(-DLIBRDKCERTSELECTOR)
+message(STATUS "RDK_CERT_SELECTOR is supported")
+endif ()
+
 if (WEBCONFIG_BIN_SUPPORT)
 message(STATUS "WEBCONFIG_BIN_SUPPORT is supported")
 else()
@@ -68,6 +74,14 @@ add_library(${PROJ_WEBCFG}.shared SHARED ${HEADERS} ${SOURCES})
 set_target_properties(${PROJ_WEBCFG}.shared PROPERTIES OUTPUT_NAME ${PROJ_WEBCFG})
 set_property(TARGET ${PROJ_WEBCFG} PROPERTY C_STANDARD 99)
 set_property(TARGET ${PROJ_WEBCFG}.shared PROPERTY C_STANDARD 99)
+if (RDK_CERT_SELECTOR AND NOT FEATURE_SUPPORT_MQTTCM)
+target_link_libraries(${PROJ_WEBCFG}.shared -lRdkCertSelector)
+# non-Yocto builds build the selector from source first
+if (TARGET rdkcertconfig)
+add_dependencies(${PROJ_WEBCFG} rdkcertconfig)
+add_dependencies(${PROJ_WEBCFG}.shared rdkcertconfig)
+endif ()
+endif ()
 
 install (TARGETS ${PROJ_WEBCFG} DESTINATION lib${LIB_SUFFIX})
 install (TARGETS ${PROJ_WEBCFG}.shared DESTINATION lib${LIB_SUFFIX})
@@ -90,6 +104,13 @@ set(COMMON_LIBS -lwrp-c -lpthread -lwdmp-c -lmsgpackc -ltrower-base64 -lm -lcjso
 
 if (NOT FEATURE_SUPPORT_MQTTCM)
 set(COMMON_LIBS ${COMMON_LIBS} -lcurl)
+if (RDK_CERT_SELECTOR)
+set(COMMON_LIBS ${COMMON_LIBS} -lRdkCertSelector)
+# non-Yocto builds build the selector from source first
+if (TARGET rdkcertconfig)
+add_dependencies(webconfig rdkcertconfig)
+endif ()
+endif (RDK_CERT_SELECTOR)
 endif()
 
 if (NOT DEVICE_EXTENDER)
